@@ -2851,57 +2851,196 @@
       if (!window.jspdf || !window.jspdf.jsPDF) { alert("Biblioteca do PDF não carregou."); return; }
       
       const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ orientation: 'landscape' });
-
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       const checklistFiltro = document.getElementById('summary-checklist-text').textContent;
       const periodoFiltro = document.getElementById('summary-periodo-text').textContent;
+      const margem = { top: 36, right: 14, bottom: 18, left: 14 };
+      const dataEmissao = new Date().toLocaleString('pt-BR');
 
-      doc.setFontSize(14); 
-      doc.setTextColor(128, 0, 32);
-      doc.text("HEMOBRÁS - RELATÓRIO DINÂMICO DE INSPEÇÃO OPERACIONAL", 14, 15);
-      
-      doc.setFontSize(9); 
-      doc.setTextColor(50);
-      doc.text(`Filtro Checklist: ${checklistFiltro}`, 14, 21);
-      doc.text(`Filtro Período: ${periodoFiltro} | Registros: ${dadosExportar.length}`, 14, 26);
-      doc.text(`Data de Emissão: ${new Date().toLocaleString('pt-BR')}`, 14, 31);
+      doc.setProperties({
+        title: 'Relatório de Inspeção Operacional - Hemobrás',
+        subject: `Checklist: ${checklistFiltro} | Período: ${periodoFiltro}`,
+        creator: 'Hemobrás - Checklists de Inspeção Operacional'
+      });
 
-      const cols = ["Data e Hora", "Operador", "Empresa", "Módulo / Item / Equipamento", "Detalhamento das Leituras & Observações por Item"];
-      const rows = dadosExportar.map(i => [
-        i.data, 
-        i.operador, 
-        i.empresa, 
-        i.moduloNome || i.item, 
-        (i.resumo || "").replace(/<br\s*\/?>/gi, "\n").replace(/ \| /g, "\n")
-      ]);
+      function normalizarTextoPDF(valor) {
+        return String(valor || '')
+          .replace(/📌/g, '')
+          .replace(/[•·]/g, '-')
+          .replace(/[–—]/g, '-')
+          .replace(/≥/g, '>=')
+          .replace(/≤/g, '<=')
+          .replace(/[^\u0000-\u00FF]/g, '');
+      }
 
-      doc.autoTable({ 
-        startY: 35, 
-        head: [cols], 
-        body: rows, 
-        headStyles: { fillColor: [128, 0, 32], textColor: [255, 255, 255], fontStyle: 'bold' },
-        styles: { fontSize: 8, cellPadding: 3, overflow: 'linebreak' },
-        columnStyles: {
-          0: { cellWidth: 32 },
-          1: { cellWidth: 30 },
-          2: { cellWidth: 30 },
-          3: { cellWidth: 55 },
-          4: { cellWidth: 'auto' }
+      function formatarDataPDF(valor) {
+        const texto = String(valor || '').trim();
+        if (!texto) return '-';
+        const data = new Date(texto);
+        if (Number.isNaN(data.getTime())) return texto;
+        return new Intl.DateTimeFormat('pt-BR', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23'
+        }).format(data);
+      }
+
+      const linhasRelatorio = [];
+      const tiposLinha = [];
+      const registrosPorLinha = [];
+      const registrosPorPagina = {};
+      const adicionarLinha = (celulas, tipo, registroNumero) => {
+        linhasRelatorio.push(celulas);
+        tiposLinha.push(tipo);
+        registrosPorLinha.push(registroNumero);
+      };
+
+      dadosExportar.forEach((registro, indice) => {
+        const resumo = normalizarTextoPDF(registro.resumo)
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/ \| /g, '\n');
+        const linhasDetalhe = resumo.split(/\r?\n/)
+          .map(linha => linha.trim())
+          .filter(linha => linha && !/^-{5,}$/.test(linha));
+
+        if (registro.obs && String(registro.obs).trim() && String(registro.obs).trim() !== '-') {
+          linhasDetalhe.push('OBSERVAÇÕES GERAIS:');
+          linhasDetalhe.push(normalizarTextoPDF(registro.obs).trim());
+        }
+
+        adicionarLinha(
+          ['DATA E HORA', 'OPERADOR / EXECUTANTE', 'EMPRESA', 'MÓDULO / EQUIPAMENTO'],
+          'rotulos',
+          indice + 1
+        );
+        adicionarLinha([
+          formatarDataPDF(registro.data),
+          normalizarTextoPDF(registro.operador) || '-',
+          normalizarTextoPDF(registro.empresa) || '-',
+          normalizarTextoPDF(registro.moduloNome || registro.item) || '-'
+        ], 'valores', indice + 1);
+        adicionarLinha([{
+          content: `DETALHAMENTO DA INSPEÇÃO | REGISTRO ${String(indice + 1).padStart(2, '0')}`,
+          colSpan: 4
+        }], 'titulo-detalhe', indice + 1);
+
+        (linhasDetalhe.length ? linhasDetalhe : ['Sem detalhamento informado.']).forEach(linha => {
+          const tituloSecao = linha.replace(/^-+\s*/, '');
+          let tipo = 'detalhe';
+          if (/^(EQUIPAMENTO \/ SUB-SISTEMA:|ATIVIDADES DE INSPEÇÃO|PARÂMETROS DE QUALIDADE|PARÂMETROS OPERACIONAIS|OBSERVAÇÕES GERAIS:)/i.test(tituloSecao)) {
+            tipo = 'secao';
+          } else if (linha.includes(MARCA_FORA_LIMITE.trim())) {
+            tipo = 'fora-limite';
+          }
+          adicionarLinha([{ content: linha, colSpan: 4 }], tipo, indice + 1);
+        });
+        adicionarLinha([{ content: '', colSpan: 4 }], 'espacador', indice + 1);
+      });
+
+      doc.autoTable({
+        startY: margem.top,
+        margin: margem,
+        body: linhasRelatorio,
+        theme: 'grid',
+        styles: {
+          font: 'helvetica',
+          fontSize: 8,
+          textColor: [55, 55, 55],
+          cellPadding: { top: 0.5, right: 2.5, bottom: 0.5, left: 2.5 },
+          lineColor: [226, 222, 223],
+          lineWidth: 0.1,
+          overflow: 'linebreak',
+          valign: 'middle'
         },
-        willDrawCell: (data) => {
-          if (data.section !== 'body' || data.column.index !== 4) return;
-          if (!data.cell.text.some(l => l.includes(MARCA_FORA_LIMITE.trim()))) return;
-          const passo = doc.getLineHeight() / doc.internal.scaleFactor;
-          data.cell.text.forEach((linha, n) => {
-            const fora = linha.includes(MARCA_FORA_LIMITE.trim());
-            doc.setFont(undefined, fora ? 'bold' : 'normal');
-            doc.setTextColor(...(fora ? [197, 48, 48] : [50, 50, 50]));
-            doc.text(linha, data.cell.x + 3, data.cell.y + 3 + n * passo, { baseline: 'top' });
-          });
-          doc.setFont(undefined, 'normal');
-          data.cell.text = [];
+        columnStyles: {
+          0: { cellWidth: 40 },
+          1: { cellWidth: 52 },
+          2: { cellWidth: 45 },
+          3: { cellWidth: 'auto' }
+        },
+        didParseCell: (data) => {
+          if (data.section !== 'body') return;
+          const tipo = tiposLinha[data.row.index];
+          if (tipo === 'rotulos') {
+            data.cell.styles.cellPadding = { top: 1, right: 2.5, bottom: 1, left: 2.5 };
+            data.cell.styles.fillColor = [128, 0, 32];
+            data.cell.styles.textColor = [255, 255, 255];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.fontSize = 7;
+          } else if (tipo === 'valores') {
+            data.cell.styles.cellPadding = { top: 1, right: 2.5, bottom: 1, left: 2.5 };
+            data.cell.styles.fillColor = [249, 246, 247];
+            data.cell.styles.textColor = [45, 45, 45];
+          } else if (tipo === 'titulo-detalhe') {
+            data.cell.styles.cellPadding = { top: 1, right: 2.5, bottom: 1, left: 2.5 };
+            data.cell.styles.fillColor = [238, 232, 234];
+            data.cell.styles.textColor = [128, 0, 32];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (tipo === 'secao') {
+            data.cell.styles.cellPadding = { top: 0.8, right: 2.5, bottom: 0.8, left: 2.5 };
+            data.cell.styles.fillColor = [249, 246, 247];
+            data.cell.styles.textColor = [128, 0, 32];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (tipo === 'fora-limite') {
+            data.cell.styles.textColor = [197, 48, 48];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (tipo === 'espacador') {
+            data.cell.styles.minCellHeight = 2;
+            data.cell.styles.lineWidth = 0;
+            data.cell.styles.fillColor = [255, 255, 255];
+          }
+        },
+        didDrawCell: (data) => {
+          if (data.section !== 'body') return;
+          const pagina = data.pageNumber;
+          const registroNumero = registrosPorLinha[data.row.index];
+          if (!registrosPorPagina[pagina]) {
+            registrosPorPagina[pagina] = { primeiro: registroNumero, ultimo: registroNumero };
+          } else {
+            registrosPorPagina[pagina].primeiro = Math.min(registrosPorPagina[pagina].primeiro, registroNumero);
+            registrosPorPagina[pagina].ultimo = Math.max(registrosPorPagina[pagina].ultimo, registroNumero);
+          }
         }
       });
+
+      const totalPages = doc.internal.getNumberOfPages();
+      for (let pagina = 1; pagina <= totalPages; pagina++) {
+        doc.setPage(pagina);
+        doc.setDrawColor(128, 0, 32);
+        doc.setLineWidth(0.7);
+        doc.line(margem.left, 8, doc.internal.pageSize.getWidth() - margem.right, 8);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(128, 0, 32);
+        doc.text('HEMOBRÁS | RELATÓRIO DE INSPEÇÃO OPERACIONAL', margem.left, 16);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(65, 65, 65);
+        doc.text(`Checklist: ${checklistFiltro} | Período: ${periodoFiltro}`, margem.left, 23);
+        doc.text(`Registros: ${dadosExportar.length} | Emitido em: ${dataEmissao}`, margem.left, 29);
+        const registrosPagina = registrosPorPagina[pagina];
+        if (registrosPagina) {
+          const contextoPagina = registrosPagina.primeiro === registrosPagina.ultimo
+            ? `Conteúdo desta página: Registro ${String(registrosPagina.primeiro).padStart(2, '0')}`
+            : `Conteúdo desta página: Registros ${String(registrosPagina.primeiro).padStart(2, '0')} a ${String(registrosPagina.ultimo).padStart(2, '0')}`;
+          doc.setFontSize(7);
+          doc.text(contextoPagina, margem.left, 34);
+        }
+
+        const alturaPagina = doc.internal.pageSize.getHeight();
+        doc.setDrawColor(218, 210, 212);
+        doc.setLineWidth(0.2);
+        doc.line(margem.left, alturaPagina - 13, doc.internal.pageSize.getWidth() - margem.right, alturaPagina - 13);
+        doc.setFontSize(7);
+        doc.setTextColor(100, 100, 100);
+        doc.text('Hemobrás - Inspeção Diária', margem.left, alturaPagina - 7);
+        doc.text(`Página ${pagina} de ${totalPages}`, doc.internal.pageSize.getWidth() - margem.right, alturaPagina - 7, { align: 'right' });
+      }
 
       doc.save(`Relatorio_Filtrado_Hemobras_${new Date().toISOString().split('T')[0]}.pdf`);
     }
