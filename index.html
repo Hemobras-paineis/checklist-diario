@@ -817,7 +817,7 @@
       <div class="header-with-actions">
         <h3>Histórico Unificado (Últimos 5 Registros)</h3>
         <div class="export-buttons">
-          <button type="button" onclick="sincronizarPendentesComGoogleSheets()" class="btn-export btn-sync-sheets">🔄 Sincronizar Planilha</button>
+          <button type="button" id="btn-sync-planilha" onclick="sincronizarComGoogleSheets()" class="btn-export btn-sync-sheets">🔄 Sincronizar Planilha</button>
           <button type="button" onclick="iniciarEdicaoPrimeiroRegistro()" class="btn-export btn-edit-top">✏️ Editar Selecionado</button>
           <button type="button" onclick="exportarPDF()" class="btn-export btn-pdf">📄 Relatório PDF</button>
         </div>
@@ -896,14 +896,14 @@
         secaoInspec.style.display = 'block';
         secaoMaint.style.display = 'none';
         if (secaoIdent) secaoIdent.style.display = 'block';
-        if (secaoHist) secaoHist.style.display = 'block'; // Mostra o histórico na aba de inspeções
+        if (secaoHist) secaoHist.style.display = 'block';
       } else if (abaKey === 'MAINT') {
         btnMaint.classList.add('active-tab');
         btnInspec.classList.remove('active-tab');
         secaoInspec.style.display = 'none';
         secaoMaint.style.display = 'block';
         if (secaoIdent) secaoIdent.style.display = 'none';
-        if (secaoHist) secaoHist.style.display = 'none'; // Oculta o histórico na aba da central de manutenção
+        if (secaoHist) secaoHist.style.display = 'none';
       }
     }
 
@@ -1588,6 +1588,15 @@
 
     const modulosVisiveis = ["BWT_7A", "BWT_7B", "BWT_75640"];
 
+    function inferirModuloKey(textoItem) {
+      const texto = String(textoItem || "");
+      const match = Object.keys(modulosConfig).find(key => {
+        const cfg = modulosConfig[key];
+        return texto.includes(key) || (cfg && cfg.titulo && texto.includes(cfg.titulo));
+      });
+      return match || "";
+    }
+
     function renderizarOpcoesModulos() {
       const optgroup = document.querySelector('#modulo optgroup');
       const filtroSelect = document.getElementById('filtro-checklist');
@@ -1620,7 +1629,7 @@
       return `${numero > 0 ? numero : Object.keys(modulosConfig).indexOf(modKey) + 1}. ${cfg.titulo}`;
     }
 
-    document.addEventListener("DOMContentLoaded", () => {
+    document.addEventListener("DOMContentLoaded", async () => {
       renderizarOpcoesModulos();
 
       document.addEventListener("input", event => {
@@ -1633,16 +1642,20 @@
       const now = new Date();
       now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
       document.getElementById('data').value = now.toISOString().slice(0, 16);
+
+      // Carrega imediatamente o histórico armazenado localmente
       carregarHistoricoStorage();
 
-      // Ao abrir o sistema, tentar sincronizar registros pendentes se houver rede
+      // Sincroniza bidirecionalmente com a planilha ao abrir o site
       if (navigator.onLine) {
-        sincronizarPendentesComGoogleSheets(true);
+        await sincronizarComGoogleSheets(true);
+      } else {
+        atualizarBadgeConexao(false);
       }
 
-      window.addEventListener('online', () => {
+      window.addEventListener('online', async () => {
         atualizarBadgeConexao(true);
-        sincronizarPendentesComGoogleSheets(true);
+        await sincronizarComGoogleSheets(true);
       });
 
       window.addEventListener('offline', () => {
@@ -1665,7 +1678,7 @@
     }
 
     /* ==========================================================================
-       INTEGRAÇÃO AUTOMÁTICA COM GOOGLE SHEETS
+       SINCRONIZAÇÃO BIDIRECIONAL COM GOOGLE SHEETS (POST + GET)
        ========================================================================== */
     async function enviarRegistroParaGoogleSheets(registro) {
       if (!LINK_APPS_SCRIPT_PLANILHA || LINK_APPS_SCRIPT_PLANILHA.includes("SEU_LINK_AQUI")) {
@@ -1684,7 +1697,6 @@
           obs: registro.obs
         };
 
-        // Envio com no-cors para evitar restrições de cross-origin comuns no Apps Script
         await fetch(LINK_APPS_SCRIPT_PLANILHA, {
           method: "POST",
           mode: "no-cors",
@@ -1705,22 +1717,80 @@
       }
     }
 
-    async function sincronizarPendentesComGoogleSheets(silencioso = false) {
-      const pendentes = leituras.filter(r => !r.sincronizado);
-      if (pendentes.length === 0) {
-        if (!silencioso) alert("✅ Todos os registros já estão sincronizados com a planilha!");
-        return;
+    async function buscarRegistrosDaPlanilha() {
+      if (!LINK_APPS_SCRIPT_PLANILHA || LINK_APPS_SCRIPT_PLANILHA.includes("SEU_LINK_AQUI")) {
+        return null;
       }
 
-      let enviados = 0;
-      for (const reg of pendentes) {
-        const sucesso = await enviarRegistroParaGoogleSheets(reg);
-        if (sucesso) enviados++;
+      const resposta = await fetch(LINK_APPS_SCRIPT_PLANILHA, {
+        method: "GET",
+        cache: "no-store"
+      });
+
+      if (!resposta.ok) {
+        throw new Error(`HTTP ${resposta.status}`);
       }
 
-      aplicarFiltros();
-      if (!silencioso) {
-        alert(`🎉 Sincronização concluída: ${enviados} registro(s) enviados para a planilha.`);
+      const data = await resposta.json();
+      if (!data || data.ok === false || !Array.isArray(data.registros)) {
+        throw new Error(data && data.erro ? data.erro : "Resposta inválida do Apps Script");
+      }
+
+      return data.registros.map(reg => ({
+        id: reg.id,
+        data: String(reg.data || ""),
+        operador: String(reg.operador || ""),
+        empresa: String(reg.empresa || ""),
+        moduloKey: reg.moduloKey || inferirModuloKey(reg.item),
+        moduloNome: String(reg.moduloNome || reg.item || ""),
+        item: String(reg.item || ""),
+        resumo: String(reg.resumo || ""),
+        obs: String(reg.obs || "-"),
+        sincronizado: true
+      }));
+    }
+
+    async function sincronizarComGoogleSheets(silencioso = false) {
+      const btnSync = document.getElementById('btn-sync-planilha');
+      const textoBtnOriginal = btnSync ? btnSync.textContent : "";
+
+      if (btnSync) {
+        btnSync.disabled = true;
+        btnSync.textContent = "⏳ Sincronizando...";
+      }
+
+      try {
+        // 1. Envia eventuais registros locais ainda pendentes
+        const pendentes = leituras.filter(r => !r.sincronizado);
+        for (const reg of pendentes) {
+          await enviarRegistroParaGoogleSheets(reg);
+        }
+
+        // 2. Busca os registros atualizados diretamente da planilha via GET
+        const remotos = await buscarRegistrosDaPlanilha();
+        if (Array.isArray(remotos)) {
+          const aindaPendentes = leituras.filter(r => !r.sincronizado);
+          const idsRemotos = new Set(remotos.map(r => String(r.id)));
+          const pendentesUnicos = aindaPendentes.filter(r => !idsRemotos.has(String(r.id)));
+
+          leituras = [...pendentesUnicos, ...remotos];
+          salvarNoStorage();
+          aplicarFiltros();
+        }
+
+        if (!silencioso) {
+          alert(`✅ Sincronização concluída! ${leituras.length} registro(s) disponível(is) no histórico.`);
+        }
+      } catch (err) {
+        console.error("Falha na sincronização bidirecional:", err);
+        if (!silencioso) {
+          alert("⚠️ Não foi possível ler os dados da planilha agora. Verifique se o doGet está implantado no Apps Script e tente novamente.");
+        }
+      } finally {
+        if (btnSync) {
+          btnSync.disabled = false;
+          btnSync.textContent = textoBtnOriginal;
+        }
       }
     }
 
@@ -1745,7 +1815,7 @@
       const modKey = document.getElementById('modulo').value;
       const secao = document.getElementById('secao-dinamica');
       
-      rascunhoModulo = {}; // Reinicia buffer do módulo
+      rascunhoModulo = {};
 
       if (!modKey || !modulosConfig[modKey]) { 
         secao.style.display = 'none'; 
@@ -1838,7 +1908,6 @@
 
       renderizarTabela(cfg, subKey);
 
-      // Se já foi preenchido anteriormente no rascunho, carregar os dados
       if (rascunhoModulo[subKey]) {
         restaurarValoresSubitem(rascunhoModulo[subKey]);
       } else if (cfg && cfg.temSubitem && !cfg.isBWT && !cfg.isElec && !cfg.isSteam && cfg.data && cfg.data[subKey] && Array.isArray(cfg.data[subKey])) {
@@ -2105,7 +2174,6 @@
         atualizarSelectEquipamentos(modKey);
         atualizarBarraProgressoModulo();
 
-        // Tentar selecionar o próximo equipamento pendente automaticamente
         const listaEquips = obterListaEquipamentosModulo(modKey);
         const pendente = listaEquips.find(eq => !rascunhoModulo[eq]);
 
@@ -2498,7 +2566,6 @@
       const cfg = modulosConfig[modKey];
       const dataFormatada = rawData.replace("T", " ");
 
-      // Salvar a etapa do equipamento atualmente selecionado se houver sub-item
       if (cfg.temSubitem) {
         const subKey = document.getElementById('subitem-select').value;
         if (subKey) {
@@ -2509,7 +2576,6 @@
         }
       }
 
-      // Se o módulo tem sub-itens, verificar se todos foram concluídos
       if (cfg.temSubitem) {
         const totalEquips = obterListaEquipamentosModulo(modKey);
         const doneCount = Object.keys(rascunhoModulo).length;
@@ -2552,7 +2618,7 @@
       let regObj = null;
 
       if (editandoId !== null) {
-        const index = leituras.findIndex(r => r.id === editandoId);
+        const index = leituras.findIndex(r => String(r.id) === String(editandoId));
         if (index !== -1) {
           regObj = {
             id: editandoId,
@@ -2587,12 +2653,8 @@
         alert("🎉 Módulo Completo registrado localmente com sucesso!");
       }
 
-      // Salva no storage local como garantia offline
       salvarNoStorage();
 
-      // ========================================================================
-      // DISPARO AUTOMÁTICO DE SINCRONIZAÇÃO COM A PLANILHA GOOGLE
-      // ========================================================================
       const btnSalvar = document.getElementById('btn-salvar-main');
       const textoOriginal = btnSalvar.textContent;
       btnSalvar.textContent = "⏳ Enviando para Planilha Google...";
@@ -2605,7 +2667,6 @@
         btnSalvar.disabled = false;
       }
       
-      // Limpar rascunho do módulo
       rascunhoModulo = {};
       atualizarSelectEquipamentos(modKey);
       atualizarBarraProgressoModulo();
@@ -2614,7 +2675,7 @@
     }
 
     function editarRegistro(id) {
-      const reg = leituras.find(r => r.id === id);
+      const reg = leituras.find(r => String(r.id) === String(id));
       if (!reg) return;
 
       editandoId = reg.id;
@@ -2750,7 +2811,6 @@
       } 
     }
 
-    /* RENDERIZAÇÃO: LISTAR APENAS O NOME DO MÓDULO E LIMITAR AOS 5 ÚLTIMOS */
     function renderizarHistorico(lista = leituras) {
       const div = document.getElementById('historico'); 
       div.innerHTML = "";
@@ -2759,14 +2819,12 @@
         return; 
       }
 
-      // Limita a exibição aos 5 últimos registros
       const ultimos5 = lista.slice(0, 5);
 
       ultimos5.forEach(reg => {
         const item = document.createElement('div');
         item.className = 'historico-item';
 
-        // Mostra apenas o nome do módulo principal de inspeção
         const nomeExibicao = reg.moduloNome || reg.item.split(" (Módulo")[0];
 
         const badgeSincronizacao = reg.sincronizado 
@@ -2779,7 +2837,7 @@
               <strong>${nomeExibicao}</strong>
               ${badgeSincronizacao}
             </div>
-            <button type="button" class="btn-item-edit" onclick="editarRegistro(${reg.id})">✏️ Editar</button>
+            <button type="button" class="btn-item-edit" onclick="editarRegistro('${reg.id}')">✏️ Editar</button>
           </div>
           <small>Operador: <em>${reg.operador}</em> | Empresa: <em>${reg.empresa}</em> (${reg.data})</small>
         `;
