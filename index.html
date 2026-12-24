@@ -869,6 +869,8 @@
 
   <script>
     const CHAVE_STORAGE = "hemobras_unificado_master_v44";
+    const CHAVE_DADOS_INICIAIS = "hemobras_checklist_dados_iniciais_v1";
+    const CHAVE_RASCUNHO_MODULO = "hemobras_checklist_rascunho_modulo_v1";
     const LINK_APPS_SCRIPT_MODULO13 = "https://script.google.com/macros/s/AKfycbyxPJaxKDPTDk6LWgPbz-2I7wHoRPzE-TAYUDolF3K6z0vQubMy7BtlUbdnmJvPai_MlQ/exec";
     
     // URL Web App do Google Apps Script conectada à Planilha "Checklist Diários"
@@ -881,6 +883,84 @@
 
     // Buffer de rascunho por módulo para gravação apenas quando o módulo estiver finalizado
     let rascunhoModulo = {};
+
+    function salvarDadosIniciais() {
+      try {
+        const payload = {
+          operador: document.getElementById('operador')?.value || '',
+          empresa: document.getElementById('empresa')?.value || '',
+          data: document.getElementById('data')?.value || '',
+          modulo: document.getElementById('modulo')?.value || '',
+          subitem: document.getElementById('subitem-select')?.value || '',
+          observacoes: document.getElementById('observacoes-leitura')?.value || ''
+        };
+        localStorage.setItem(CHAVE_DADOS_INICIAIS, JSON.stringify(payload));
+      } catch (e) {}
+    }
+
+    function salvarRascunhoModuloStorage() {
+      try {
+        const modKey = document.getElementById('modulo')?.value || '';
+        localStorage.setItem(CHAVE_RASCUNHO_MODULO, JSON.stringify({
+          moduloKey: modKey,
+          rascunho: rascunhoModulo
+        }));
+      } catch (e) {}
+    }
+
+    function limparRascunhoModuloStorage() {
+      try {
+        localStorage.removeItem(CHAVE_RASCUNHO_MODULO);
+      } catch (e) {}
+    }
+
+    function restaurarDadosIniciais() {
+      let iniciais = null;
+      try {
+        const raw = localStorage.getItem(CHAVE_DADOS_INICIAIS);
+        if (raw) iniciais = JSON.parse(raw);
+      } catch (e) {}
+
+      const dataInput = document.getElementById('data');
+      if (iniciais && iniciais.data) {
+        dataInput.value = iniciais.data;
+      } else {
+        const now = new Date();
+        now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+        dataInput.value = now.toISOString().slice(0, 16);
+      }
+
+      if (!iniciais) return;
+
+      if (iniciais.operador) document.getElementById('operador').value = iniciais.operador;
+      if (iniciais.empresa) document.getElementById('empresa').value = iniciais.empresa;
+      if (iniciais.observacoes) document.getElementById('observacoes-leitura').value = iniciais.observacoes;
+
+      if (iniciais.modulo && modulosConfig[iniciais.modulo]) {
+        document.getElementById('modulo').value = iniciais.modulo;
+        alternarModulo(true);
+
+        try {
+          const rawRascunho = localStorage.getItem(CHAVE_RASCUNHO_MODULO);
+          if (rawRascunho) {
+            const parsed = JSON.parse(rawRascunho);
+            if (parsed && parsed.moduloKey === iniciais.modulo && parsed.rascunho) {
+              rascunhoModulo = parsed.rascunho;
+              atualizarSelectEquipamentos(iniciais.modulo);
+              atualizarBarraProgressoModulo();
+            }
+          }
+        } catch (e) {}
+
+        if (iniciais.subitem) {
+          const subSelect = document.getElementById('subitem-select');
+          if (subSelect && Array.from(subSelect.options).some(o => o.value === iniciais.subitem)) {
+            subSelect.value = iniciais.subitem;
+            carregarSubitemSetpoints();
+          }
+        }
+      }
+    }
 
     function selecionarAba(abaKey) {
       const btnInspec = document.getElementById('tab-btn-inspec');
@@ -1639,9 +1719,21 @@
         }
       });
 
-      const now = new Date();
-      now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-      document.getElementById('data').value = now.toISOString().slice(0, 16);
+      // Restaura dados iniciais (operador, empresa, data, módulo, subitem, obs) e rascunho em andamento
+      restaurarDadosIniciais();
+
+      ['operador', 'empresa', 'data', 'modulo', 'observacoes-leitura'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener('input', salvarDadosIniciais);
+          el.addEventListener('change', salvarDadosIniciais);
+        }
+      });
+
+      const subSelectEl = document.getElementById('subitem-select');
+      if (subSelectEl) {
+        subSelectEl.addEventListener('change', salvarDadosIniciais);
+      }
 
       // Carrega imediatamente o histórico armazenado localmente
       carregarHistoricoStorage();
@@ -1811,11 +1903,14 @@
       return lista;
     }
 
-    function alternarModulo() {
+    function alternarModulo(preservarRascunho = false) {
       const modKey = document.getElementById('modulo').value;
       const secao = document.getElementById('secao-dinamica');
       
-      rascunhoModulo = {};
+      if (!preservarRascunho) {
+        rascunhoModulo = {};
+        limparRascunhoModuloStorage();
+      }
 
       if (!modKey || !modulosConfig[modKey]) { 
         secao.style.display = 'none'; 
@@ -2171,6 +2266,7 @@
       const capturado = capturarDadosEquipamentoAtual();
       if (capturado) {
         rascunhoModulo[subKey] = capturado;
+        salvarRascunhoModuloStorage();
         atualizarSelectEquipamentos(modKey);
         atualizarBarraProgressoModulo();
 
@@ -2312,738 +2408,4 @@
         }
 
         if (selectedItem === "CALDEIRA 2" || selectedItem === "CALDEIRA 3") {
-          containerQuant.style.display = "block";
-          const condutRef = selectedItem === "CALDEIRA 2" ? "4100" : "5800";
-          rowQuant.innerHTML = `
-            <div class="form-group"><label>Pressão de Água (kgf/cm² - Ref < 5 kgf/cm² / 71 PSI):</label><input type="text" id="steam-p-agua" placeholder="Ex: 3.5"></div>
-            <div class="form-group"><label>Condutividade (µS/cm - Ref ${condutRef}):</label><input type="text" id="steam-condut" placeholder="Ex: ${condutRef}"></div>
-            <div class="form-group"><label>Dureza (ppm - Ref 0 ppm):</label><input type="text" id="steam-dureza" placeholder="Ex: 0"></div>
-            <div class="form-group"><label>Temp. TQ Água (°C):</label><input type="text" id="steam-temp-tq" placeholder="Ex: 85"></div>
-          `;
-        } else if (selectedItem.includes("BLOWDOWN")) {
-          containerQuant.style.display = "block";
-          rowQuant.innerHTML = `
-            <div class="form-group"><label>Temperatura do Blowdown (°C):</label><input type="text" id="steam-temp-blowdown" placeholder="Ex: 95"></div>
-            <div class="form-group"><label>Tag/EAM e Ordem de Anomalia:</label><input type="text" id="steam-eam-tag" placeholder="Ex: EAM-10492 / Ordem 4029"></div>
-            <div class="form-group"><label>H/H Necessário e Material:</label><input type="text" id="steam-hh-mat" placeholder="Ex: 2 H/H - Reparo Junta"></div>
-          `;
-        }
-
-        thead.innerHTML = '<tr><th>Item de Inspeção (Formulário Nº 227)</th><th>Status / Resultado</th><th>Observação Local</th></tr>';
-        const itemsList = cfg.equipItems[selectedItem] || [];
-
-        itemsList.forEach((itemText, idx) => {
-          const tr = document.createElement('tr');
-          tr.innerHTML = `
-            <td><strong>${itemText}</strong></td>
-            <td>
-              <select id="val-check-${idx}">
-                <option value="Conforme / OK">Conforme / OK</option>
-                <option value="Não Conforme / NOK">Não Conforme / NOK</option>
-                <option value="N/A">N/A</option>
-              </select>
-            </td>
-            <td><input type="text" id="obs-check-${idx}" placeholder="Digite observações do item"></td>
-          `;
-          tbody.appendChild(tr);
-        });
-
-      } else if (cfg.equipItems) {
-        if (!selectedItem) {
-          thead.innerHTML = '<tr><th>Selecione o Equipamento / Sub-sistema acima para exibir seus itens de inspeção</th></tr>';
-          return;
-        }
-
-        thead.innerHTML = '<tr><th>Item de Inspeção</th><th>Status / Resultado</th><th>Observação Local</th></tr>';
-        const itemsList = cfg.equipItems[selectedItem] || [];
-
-        itemsList.forEach((itemText, idx) => {
-          const tr = document.createElement('tr');
-          tr.innerHTML = `
-            <td><strong>${itemText}</strong></td>
-            <td>
-              <select id="val-check-${idx}">
-                <option value="Conforme / OK">Conforme / OK</option>
-                <option value="Não Conforme / NOK">Não Conforme / NOK</option>
-                <option value="N/A">N/A</option>
-              </select>
-            </td>
-            <td><input type="text" id="obs-check-${idx}" placeholder="Digite observações do item"></td>
-          `;
-          tbody.appendChild(tr);
-        });
-
-      } else if (cfg.isElec) {
-        if (cfg.temSubitem && !selectedItem) {
-          thead.innerHTML = '<tr><th>Selecione a Sala e o Equipamento acima para exibir seus itens de inspeção</th></tr>';
-          tbody.innerHTML = '';
-          return;
-        }
-
-        thead.innerHTML = '<tr><th>Item de Inspeção Elétrica</th><th>Status / Resultado</th><th>Observação Local</th></tr>';
-        cfg.items.forEach((itemText, idx) => {
-          const tr = document.createElement('tr');
-          tr.innerHTML = `
-            <td><strong>${itemText}</strong></td>
-            <td>
-              <select id="val-check-${idx}">
-                <option value="Conforme / OK">Conforme / OK</option>
-                <option value="Não Conforme / NOK">Não Conforme / NOK</option>
-                <option value="N/A">N/A</option>
-              </select>
-            </td>
-            <td><input type="text" id="obs-check-${idx}" placeholder="Digite observações do item"></td>
-          `;
-          tbody.appendChild(tr);
-        });
-      } else if (cfg.items && cfg.temSubitem) {
-        if (!selectedItem) {
-          thead.innerHTML = '<tr><th>Selecione o Equipamento acima para exibir seus itens de inspeção</th></tr>';
-          tbody.innerHTML = '';
-          return;
-        }
-
-        thead.innerHTML = '<tr><th>Item de Inspeção</th><th>Status / Resultado</th><th>Observação Local</th></tr>';
-        cfg.items.forEach((itemText, idx) => {
-          const tr = document.createElement('tr');
-          tr.innerHTML = `
-            <td><strong>${itemText}</strong></td>
-            <td>
-              <select id="val-check-${idx}">
-                <option value="Conforme / OK">Conforme / OK</option>
-                <option value="Não Conforme / NOK">Não Conforme / NOK</option>
-                <option value="N/A">N/A</option>
-              </select>
-            </td>
-            <td><input type="text" id="obs-check-${idx}" placeholder="Digite observações do item"></td>
-          `;
-          tbody.appendChild(tr);
-        });
-      } else if (cfg.temSubitem) {
-        const isCRU = selectedItem.startsWith("CRU-");
-        thead.innerHTML = '<tr><th>Parâmetro</th><th>Setpoint</th><th>Valor Lido</th><th>Unid.</th><th>Observação Local</th></tr>';
-        
-        if (isCRU) {
-          tbody.innerHTML = `
-            <tr><td><strong>Pressão de Sucção</strong></td><td><input type="text" id="sp-param1" readonly class="readonly-input"></td><td><input type="text" id="lido-param1" class="valor-lido" placeholder="Ex: 2.1"></td><td>psi</td><td><input type="text" id="obs-param1" placeholder="Obs local"></td></tr>
-            <tr><td><strong>Temperatura</strong></td><td><input type="text" id="sp-param2" readonly class="readonly-input"></td><td><input type="text" id="lido-param2" class="valor-lido" placeholder="Ex: 5.0"></td><td>°C</td><td><input type="text" id="obs-param2" placeholder="Obs local"></td></tr>
-            <tr><td><strong>Pressão de Descarga</strong></td><td><input type="text" id="sp-param3" readonly class="readonly-input"></td><td><input type="text" id="lido-param3" class="valor-lido" placeholder="Ex: 13.2"></td><td>psi</td><td><input type="text" id="obs-param3" placeholder="Obs local"></td></tr>
-            <tr><td><strong>Superaquec. Compressor</strong></td><td><input type="text" id="sp-param4" readonly class="readonly-input"></td><td><input type="text" id="lido-param4" class="valor-lido" placeholder="Ex: 15.0"></td><td>°C</td><td><input type="text" id="obs-param4" placeholder="Obs local"></td></tr>
-          `;
-        } else {
-          tbody.innerHTML = `
-            <tr><td><strong>Vazão de Ar</strong></td><td><input type="text" id="sp-param1" readonly class="readonly-input"></td><td><input type="text" id="lido-param1" class="valor-lido" placeholder="Ex: 2500"></td><td>m³/h</td><td><input type="text" id="obs-param1" placeholder="Obs local"></td></tr>
-            <tr><td><strong>Temperatura</strong></td><td><input type="text" id="sp-param2" readonly class="readonly-input"></td><td><input type="text" id="lido-param2" class="valor-lido" placeholder="Ex: 20.0"></td><td>°C</td><td><input type="text" id="obs-param2" placeholder="Obs local"></td></tr>
-            <tr><td><strong>Pressão Diferencial</strong></td><td><input type="text" id="sp-param3" readonly class="readonly-input"></td><td><input type="text" id="lido-param3" class="valor-lido" placeholder="Ex: 25.0"></td><td>Pa/bar</td><td><input type="text" id="obs-param3" placeholder="Obs local"></td></tr>
-            <tr><td><strong>Válvula / Umidade</strong></td><td><input type="text" id="sp-param4" readonly class="readonly-input"></td><td><input type="text" id="lido-param4" class="valor-lido" placeholder="Ex: 73.8"></td><td>%|g/m³</td><td><input type="text" id="obs-param4" placeholder="Obs local"></td></tr>
-          `;
-        }
-      } else {
-        thead.innerHTML = '<tr><th>Item de Inspeção</th><th>Status / Resultado</th><th>Observação Local</th></tr>';
-        cfg.items.forEach((itemText, idx) => {
-          const tr = document.createElement('tr');
-          tr.innerHTML = `
-            <td><strong>${itemText}</strong></td>
-            <td>
-              <select id="val-check-${idx}">
-                <option value="Conforme / OK">Conforme / OK</option>
-                <option value="Não Conforme / NOK">Não Conforme / NOK</option>
-                <option value="N/A">N/A</option>
-              </select>
-            </td>
-            <td><input type="text" id="obs-check-${idx}" placeholder="Digite observações do item"></td>
-          `;
-          tbody.appendChild(tr);
-        });
-      }
-
-      prepararTabelaMobile(thead, tbody);
-    }
-
-    /* FUNÇÕES DO LEITOR DE QR CODE COM ABERTURA DIRETA DE LINK (MÓDULO 13) */
-    function iniciarLeitorQR() {
-      const placeholder = document.getElementById('qr-placeholder-text');
-      if (placeholder) placeholder.style.display = 'none';
-
-      if (!html5QrCodeScanner) {
-        html5QrCodeScanner = new Html5Qrcode("qr-reader");
-      }
-
-      const config = { fps: 10, qrbox: { width: 220, height: 220 } };
-
-      html5QrCodeScanner.start(
-        { facingMode: "environment" },
-        config,
-        (decodedText) => {
-          exibirResultadoQR(decodedText, true);
-          pararLeitorQR();
-        },
-        (errorMessage) => {
-          // Erro contínuo de varredura
-        }
-      ).then(() => {
-        document.getElementById('btn-start-qr').style.display = 'none';
-        document.getElementById('btn-stop-qr').style.display = 'inline-flex';
-      }).catch(err => {
-        alert("Não foi possível acessar a câmera do dispositivo. Verifique as permissões ou utilize a opção de seleção de imagem da galeria.");
-        console.error("Erro na câmera:", err);
-      });
-    }
-
-    function pararLeitorQR() {
-      if (html5QrCodeScanner) {
-        html5QrCodeScanner.stop().then(() => {
-          document.getElementById('btn-start-qr').style.display = 'inline-flex';
-          document.getElementById('btn-stop-qr').style.display = 'none';
-          const placeholder = document.getElementById('qr-placeholder-text');
-          if (placeholder) {
-            placeholder.style.display = 'block';
-            placeholder.textContent = 'A câmera está desligada. Clique acima para iniciar a leitura em tempo real ou selecione uma imagem.';
-          }
-        }).catch(err => {
-          console.error("Erro ao parar leitor:", err);
-        });
-      }
-    }
-
-    function lerQRCodeDeArquivo(e) {
-      if (!e.target.files || e.target.files.length === 0) return;
-      const file = e.target.files[0];
-      const html5QrCode = new Html5Qrcode("qr-reader");
-
-      html5QrCode.scanFile(file, true)
-        .then(decodedText => {
-          exibirResultadoQR(decodedText, true);
-        })
-        .catch(err => {
-          alert("Nenhum QR Code legível foi encontrado na foto/imagem selecionada.");
-        });
-    }
-
-    function exibirResultadoQR(texto, abrirAutomatico = true) {
-      document.getElementById('qr-result-card').style.display = 'block';
-      document.getElementById('qr-result-text').textContent = texto;
-
-      const linkBtn = document.getElementById('qr-link-btn');
-      const isUrl = texto.startsWith('http://') || texto.startsWith('https://');
-
-      if (isUrl) {
-        linkBtn.href = texto;
-        linkBtn.style.display = 'inline-flex';
-        
-        if (abrirAutomatico) {
-          window.open(texto, '_blank');
-        }
-      } else {
-        linkBtn.style.display = 'none';
-      }
-    }
-
-    function copiarTextoQR() {
-      const txt = document.getElementById('qr-result-text').textContent;
-      if (!txt) return;
-      navigator.clipboard.writeText(txt).then(() => {
-        alert("Texto do QR Code copiado para a área de transferência!");
-      }).catch(() => {
-        alert("Texto Lido: " + txt);
-      });
-    }
-
-    /* ==========================================================================
-       GRAVAÇÃO E SINCRONIZAÇÃO AUTOMÁTICA COM GOOGLE SHEETS
-       ========================================================================== */
-    async function salvarLeituraModuloCompleto() {
-      const operador = document.getElementById('operador').value;
-      const empresa = document.getElementById('empresa').value;
-      const rawData = document.getElementById('data').value;
-      const modKey = document.getElementById('modulo').value;
-
-      if (!operador || !empresa || !rawData || !modKey) { 
-        alert("Preencha todos os campos obrigatórios (Operador, Empresa, Data e Hora e Módulo de Inspeção)."); 
-        return; 
-      }
-
-      const cfg = modulosConfig[modKey];
-      const dataFormatada = rawData.replace("T", " ");
-
-      if (cfg.temSubitem) {
-        const subKey = document.getElementById('subitem-select').value;
-        if (subKey) {
-          const capturado = capturarDadosEquipamentoAtual();
-          if (capturado) {
-            rascunhoModulo[subKey] = capturado;
-          }
-        }
-      }
-
-      if (cfg.temSubitem) {
-        const totalEquips = obterListaEquipamentosModulo(modKey);
-        const doneCount = Object.keys(rascunhoModulo).length;
-
-        if (doneCount < totalEquips.length) {
-          const confirma = confirm(`⚠️ Atenção: Este módulo possui ${totalEquips.length} equipamentos/sub-itens no total, mas apenas ${doneCount} foram inspecionados.\n\nDeseja gravar o módulo assim mesmo com ressalva ou prefere cancelar para preencher o restante?`);
-          if (!confirma) {
-            return;
-          }
-        }
-      }
-
-      const nomeModuloPrincipal = obterTituloModulo(modKey);
-      let detalheItem = nomeModuloPrincipal;
-      let itensDetalhados = [];
-
-      if (cfg.temSubitem) {
-        detalheItem += ` (Módulo Completo - ${Object.keys(rascunhoModulo).length} Equipamentos)`;
-        
-        Object.keys(rascunhoModulo).forEach(subK => {
-          const subObj = rascunhoModulo[subK];
-          itensDetalhados.push(`----------------------------------------`);
-          itensDetalhados.push(`📌 EQUIPAMENTO / SUB-SISTEMA: ${subK}`);
-          itensDetalhados.push(subObj.textoFormatado);
-        });
-
-      } else {
-        cfg.items.forEach((itemText, idx) => {
-          const val = document.getElementById(`val-check-${idx}`)?.value || "N/A";
-          const obs = document.getElementById(`obs-check-${idx}`)?.value;
-          let text = `${itemText}: ${val}`;
-          if (obs && obs.trim() !== "") { text += ` — Obs: ${obs.trim()}`; }
-          itensDetalhados.push(text);
-        });
-      }
-
-      const obsGeral = document.getElementById('observacoes-leitura').value || "-";
-      const resumoValores = itensDetalhados.join("\n");
-
-      let regObj = null;
-
-      if (editandoId !== null) {
-        const index = leituras.findIndex(r => String(r.id) === String(editandoId));
-        if (index !== -1) {
-          regObj = {
-            id: editandoId,
-            data: dataFormatada,
-            operador,
-            empresa,
-            moduloKey: modKey,
-            moduloNome: nomeModuloPrincipal,
-            item: detalheItem,
-            resumo: resumoValores,
-            obs: obsGeral,
-            sincronizado: false
-          };
-          leituras[index] = regObj;
-          alert("✅ Registro do Módulo Completo atualizado com sucesso!");
-        }
-        cancelarEdicao();
-      } else {
-        regObj = {
-          id: Date.now(), 
-          data: dataFormatada, 
-          operador, 
-          empresa, 
-          moduloKey: modKey,
-          moduloNome: nomeModuloPrincipal,
-          item: detalheItem, 
-          resumo: resumoValores,
-          obs: obsGeral,
-          sincronizado: false
-        };
-        leituras.unshift(regObj);
-        alert("🎉 Módulo Completo registrado localmente com sucesso!");
-      }
-
-      salvarNoStorage();
-
-      const btnSalvar = document.getElementById('btn-salvar-main');
-      const textoOriginal = btnSalvar.textContent;
-      btnSalvar.textContent = "⏳ Enviando para Planilha Google...";
-      btnSalvar.disabled = true;
-
-      try {
-        await enviarRegistroParaGoogleSheets(regObj);
-      } finally {
-        btnSalvar.textContent = textoOriginal;
-        btnSalvar.disabled = false;
-      }
-      
-      rascunhoModulo = {};
-      atualizarSelectEquipamentos(modKey);
-      atualizarBarraProgressoModulo();
-      
-      aplicarFiltros();
-    }
-
-    function editarRegistro(id) {
-      const reg = leituras.find(r => String(r.id) === String(id));
-      if (!reg) return;
-
-      editandoId = reg.id;
-      document.getElementById('info-registro-edicao').textContent = `${reg.moduloNome || reg.item} (${reg.operador} - ${reg.data})`;
-      document.getElementById('banner-edicao').style.display = 'flex';
-
-      selecionarAba('INSPEC');
-
-      const btnSalvar = document.getElementById('btn-salvar-main');
-      btnSalvar.textContent = "💾 Salvar Alterações no Registro do Módulo";
-      btnSalvar.classList.add('modo-edicao');
-
-      document.getElementById('operador').value = reg.operador;
-      document.getElementById('empresa').value = reg.empresa;
-      document.getElementById('data').value = reg.data.replace(" ", "T");
-
-      if (reg.moduloKey) {
-        document.getElementById('modulo').value = reg.moduloKey;
-        alternarModulo();
-      }
-
-      document.getElementById('observacoes-leitura').value = reg.obs || "";
-
-      document.getElementById('unified-form').scrollIntoView({ behavior: 'smooth' });
-    }
-
-    function iniciarEdicaoPrimeiroRegistro() {
-      const lista = leiturasExibidas.length > 0 ? leiturasExibidas : leituras;
-      if (lista.length === 0) {
-        alert("Nenhum registro disponível para editar no momento.");
-        return;
-      }
-      editarRegistro(lista[0].id);
-    }
-
-    function cancelarEdicao() {
-      editandoId = null;
-      document.getElementById('banner-edicao').style.display = 'none';
-
-      const btnSalvar = document.getElementById('btn-salvar-main');
-      btnSalvar.textContent = "🏁 Finalizar e Gravar Módulo Completo & Sincronizar";
-      btnSalvar.classList.remove('modo-edicao');
-
-      document.getElementById('observacoes-leitura').value = "";
-    }
-
-    function alternarPeriodoData() {
-      const periodo = document.getElementById('filtro-periodo').value;
-      const customDiv = document.getElementById('container-datas-custom');
-      if (periodo === 'CUSTOM') {
-        customDiv.style.display = 'flex';
-      } else {
-        customDiv.style.display = 'none';
-      }
-      aplicarFiltros();
-    }
-
-    function aplicarFiltros() {
-      const filtroChecklistSelect = document.getElementById('filtro-checklist');
-      const filtroChecklist = filtroChecklistSelect.value;
-      const checklistText = filtroChecklistSelect.options[filtroChecklistSelect.selectedIndex].text;
-
-      const filtroPeriodoSelect = document.getElementById('filtro-periodo');
-      const filtroPeriodo = filtroPeriodoSelect.value;
-      let periodoText = filtroPeriodoSelect.options[filtroPeriodoSelect.selectedIndex].text;
-
-      const dataInicioStr = document.getElementById('filtro-data-inicio').value;
-      const dataFimStr = document.getElementById('filtro-data-fim').value;
-
-      if (filtroPeriodo === 'CUSTOM') {
-        periodoText = `Personalizado (${dataInicioStr || 'Início'} até ${dataFimStr || 'Fim'})`;
-      }
-
-      const hoje = new Date();
-      hoje.setHours(0,0,0,0);
-
-      leiturasExibidas = leituras.filter(reg => {
-        if (filtroChecklist !== "TODOS") {
-          if (reg.moduloKey) {
-            if (reg.moduloKey !== filtroChecklist) return false;
-          } else {
-            const tituloCfg = modulosConfig[filtroChecklist]?.titulo || "";
-            if (!reg.item.includes(tituloCfg) && !reg.item.includes(filtroChecklist)) return false;
-          }
-        }
-
-        if (!reg.data) return true;
-        const regDate = new Date(reg.data.replace(" ", "T"));
-
-        if (filtroPeriodo === "HOJE") {
-          const dReg = new Date(regDate); dReg.setHours(0,0,0,0);
-          if (dReg.getTime() !== hoje.getTime()) return false;
-        } else if (filtroPeriodo === "SEMANA") {
-          const seteDiasAtras = new Date(hoje);
-          seteDiasAtras.setDate(hoje.getDate() - 7);
-          if (regDate < seteDiasAtras) return false;
-        } else if (filtroPeriodo === "MES") {
-          if (regDate.getMonth() !== hoje.getMonth() || regDate.getFullYear() !== hoje.getFullYear()) return false;
-        } else if (filtroPeriodo === "CUSTOM") {
-          if (dataInicioStr) {
-            const dInicio = new Date(dataInicioStr + "T00:00:00");
-            if (regDate < dInicio) return false;
-          }
-          if (dataFimStr) {
-            const dFim = new Date(dataFimStr + "T23:59:59");
-            if (regDate > dFim) return false;
-          }
-        }
-
-        return true;
-      });
-
-      document.getElementById('summary-checklist-text').textContent = checklistText;
-      document.getElementById('summary-periodo-text').textContent = periodoText;
-      document.getElementById('summary-count-text').textContent = `${leiturasExibidas.length} registros`;
-
-      renderizarHistorico(leiturasExibidas);
-    }
-
-    function salvarNoStorage() { 
-      try { 
-        localStorage.setItem(CHAVE_STORAGE, JSON.stringify(leituras)); 
-      } catch (e) {} 
-    } 
-
-    function carregarHistoricoStorage() { 
-      const d = localStorage.getItem(CHAVE_STORAGE); 
-      if (d) { 
-        try { 
-          leituras = JSON.parse(d); 
-          aplicarFiltros(); 
-        } catch (e) {} 
-      } 
-    }
-
-    function renderizarHistorico(lista = leituras) {
-      const div = document.getElementById('historico'); 
-      div.innerHTML = "";
-      if (lista.length === 0) { 
-        div.innerHTML = '<p class="empty-msg">Nenhum registro encontrado para os filtros selecionados.</p>'; 
-        return; 
-      }
-
-      const ultimos5 = lista.slice(0, 5);
-
-      ultimos5.forEach(reg => {
-        const item = document.createElement('div');
-        item.className = 'historico-item';
-
-        const nomeExibicao = reg.moduloNome || reg.item.split(" (Módulo")[0];
-
-        const badgeSincronizacao = reg.sincronizado 
-          ? '<span class="badge-nuvem badge-sincronizado">☁️ Na Planilha</span>' 
-          : '<span class="badge-nuvem badge-pendente">⏳ Pendente Planilha</span>';
-
-        item.innerHTML = `
-          <div class="historico-header-actions">
-            <div>
-              <strong>${nomeExibicao}</strong>
-              ${badgeSincronizacao}
-            </div>
-            <button type="button" class="btn-item-edit" onclick="editarRegistro('${reg.id}')">✏️ Editar</button>
-          </div>
-          <small>Operador: <em>${reg.operador}</em> | Empresa: <em>${reg.empresa}</em> (${reg.data})</small>
-        `;
-        div.appendChild(item);
-      });
-    }
-
-    function exportarPDF() {
-      const dadosExportar = leiturasExibidas.length > 0 ? leiturasExibidas : leituras;
-      if (dadosExportar.length === 0) { alert("Nenhum registro encontrado para exportar o relatório."); return; }
-      if (!window.jspdf || !window.jspdf.jsPDF) { alert("Biblioteca do PDF não carregou."); return; }
-      
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-      const checklistFiltro = document.getElementById('summary-checklist-text').textContent;
-      const periodoFiltro = document.getElementById('summary-periodo-text').textContent;
-      const margem = { top: 36, right: 14, bottom: 18, left: 14 };
-      const dataEmissao = new Date().toLocaleString('pt-BR');
-
-      doc.setProperties({
-        title: 'Relatório de Inspeção Operacional - Hemobrás',
-        subject: `Checklist: ${checklistFiltro} | Período: ${periodoFiltro}`,
-        creator: 'Hemobrás - Checklists de Inspeção Operacional'
-      });
-
-      function normalizarTextoPDF(valor) {
-        return String(valor || '')
-          .replace(/📌/g, '')
-          .replace(/[•·]/g, '-')
-          .replace(/[–—]/g, '-')
-          .replace(/≥/g, '>=')
-          .replace(/≤/g, '<=')
-          .replace(/[^\u0000-\u00FF]/g, '');
-      }
-
-      function formatarDataPDF(valor) {
-        const texto = String(valor || '').trim();
-        if (!texto) return '-';
-        const data = new Date(texto);
-        if (Number.isNaN(data.getTime())) return texto;
-        return new Intl.DateTimeFormat('pt-BR', {
-          day: '2-digit',
-          month: '2-digit',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          hourCycle: 'h23'
-        }).format(data);
-      }
-
-      const linhasRelatorio = [];
-      const tiposLinha = [];
-      const registrosPorLinha = [];
-      const registrosPorPagina = {};
-      const adicionarLinha = (celulas, tipo, registroNumero) => {
-        linhasRelatorio.push(celulas);
-        tiposLinha.push(tipo);
-        registrosPorLinha.push(registroNumero);
-      };
-
-      dadosExportar.forEach((registro, indice) => {
-        const resumo = normalizarTextoPDF(registro.resumo)
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/ \| /g, '\n');
-        const linhasDetalhe = resumo.split(/\r?\n/)
-          .map(linha => linha.trim())
-          .filter(linha => linha && !/^-{5,}$/.test(linha));
-
-        if (registro.obs && String(registro.obs).trim() && String(registro.obs).trim() !== '-') {
-          linhasDetalhe.push('OBSERVAÇÕES GERAIS:');
-          linhasDetalhe.push(normalizarTextoPDF(registro.obs).trim());
-        }
-
-        adicionarLinha(
-          ['DATA E HORA', 'OPERADOR / EXECUTANTE', 'EMPRESA', 'MÓDULO / EQUIPAMENTO'],
-          'rotulos',
-          indice + 1
-        );
-        adicionarLinha([
-          formatarDataPDF(registro.data),
-          normalizarTextoPDF(registro.operador) || '-',
-          normalizarTextoPDF(registro.empresa) || '-',
-          normalizarTextoPDF(registro.moduloNome || registro.item) || '-'
-        ], 'valores', indice + 1);
-        adicionarLinha([{
-          content: `DETALHAMENTO DA INSPEÇÃO | REGISTRO ${String(indice + 1).padStart(2, '0')}`,
-          colSpan: 4
-        }], 'titulo-detalhe', indice + 1);
-
-        (linhasDetalhe.length ? linhasDetalhe : ['Sem detalhamento informado.']).forEach(linha => {
-          const tituloSecao = linha.replace(/^-+\s*/, '');
-          let tipo = 'detalhe';
-          if (/^(EQUIPAMENTO \/ SUB-SISTEMA:|ATIVIDADES DE INSPEÇÃO|PARÂMETROS DE QUALIDADE|PARÂMETROS OPERACIONAIS|OBSERVAÇÕES GERAIS:)/i.test(tituloSecao)) {
-            tipo = 'secao';
-          } else if (linha.includes(MARCA_FORA_LIMITE.trim())) {
-            tipo = 'fora-limite';
-          }
-          adicionarLinha([{ content: linha, colSpan: 4 }], tipo, indice + 1);
-        });
-        adicionarLinha([{ content: '', colSpan: 4 }], 'espacador', indice + 1);
-      });
-
-      doc.autoTable({
-        startY: margem.top,
-        margin: margem,
-        body: linhasRelatorio,
-        theme: 'grid',
-        styles: {
-          font: 'helvetica',
-          fontSize: 8,
-          textColor: [55, 55, 55],
-          cellPadding: { top: 0.5, right: 2.5, bottom: 0.5, left: 2.5 },
-          lineColor: [226, 222, 223],
-          lineWidth: 0.1,
-          overflow: 'linebreak',
-          valign: 'middle'
-        },
-        columnStyles: {
-          0: { cellWidth: 40 },
-          1: { cellWidth: 52 },
-          2: { cellWidth: 45 },
-          3: { cellWidth: 'auto' }
-        },
-        didParseCell: (data) => {
-          if (data.section !== 'body') return;
-          const tipo = tiposLinha[data.row.index];
-          if (tipo === 'rotulos') {
-            data.cell.styles.cellPadding = { top: 1, right: 2.5, bottom: 1, left: 2.5 };
-            data.cell.styles.fillColor = [128, 0, 32];
-            data.cell.styles.textColor = [255, 255, 255];
-            data.cell.styles.fontStyle = 'bold';
-            data.cell.styles.fontSize = 7;
-          } else if (tipo === 'valores') {
-            data.cell.styles.cellPadding = { top: 1, right: 2.5, bottom: 1, left: 2.5 };
-            data.cell.styles.fillColor = [249, 246, 247];
-            data.cell.styles.textColor = [45, 45, 45];
-          } else if (tipo === 'titulo-detalhe') {
-            data.cell.styles.cellPadding = { top: 1, right: 2.5, bottom: 1, left: 2.5 };
-            data.cell.styles.fillColor = [238, 232, 234];
-            data.cell.styles.textColor = [128, 0, 32];
-            data.cell.styles.fontStyle = 'bold';
-          } else if (tipo === 'secao') {
-            data.cell.styles.cellPadding = { top: 0.8, right: 2.5, bottom: 0.8, left: 2.5 };
-            data.cell.styles.fillColor = [249, 246, 247];
-            data.cell.styles.textColor = [128, 0, 32];
-            data.cell.styles.fontStyle = 'bold';
-          } else if (tipo === 'fora-limite') {
-            data.cell.styles.textColor = [197, 48, 48];
-            data.cell.styles.fontStyle = 'bold';
-          } else if (tipo === 'espacador') {
-            data.cell.styles.minCellHeight = 2;
-            data.cell.styles.lineWidth = 0;
-            data.cell.styles.fillColor = [255, 255, 255];
-          }
-        },
-        didDrawCell: (data) => {
-          if (data.section !== 'body') return;
-          const pagina = data.pageNumber;
-          const registroNumero = registrosPorLinha[data.row.index];
-          if (!registrosPorPagina[pagina]) {
-            registrosPorPagina[pagina] = { primeiro: registroNumero, ultimo: registroNumero };
-          } else {
-            registrosPorPagina[pagina].primeiro = Math.min(registrosPorPagina[pagina].primeiro, registroNumero);
-            registrosPorPagina[pagina].ultimo = Math.max(registrosPorPagina[pagina].ultimo, registroNumero);
-          }
-        }
-      });
-
-      const totalPages = doc.internal.getNumberOfPages();
-      for (let pagina = 1; pagina <= totalPages; pagina++) {
-        doc.setPage(pagina);
-        doc.setDrawColor(128, 0, 32);
-        doc.setLineWidth(0.7);
-        doc.line(margem.left, 8, doc.internal.pageSize.getWidth() - margem.right, 8);
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(12);
-        doc.setTextColor(128, 0, 32);
-        doc.text('HEMOBRÁS | RELATÓRIO DE INSPEÇÃO OPERACIONAL', margem.left, 16);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
-        doc.setTextColor(65, 65, 65);
-        doc.text(`Checklist: ${checklistFiltro} | Período: ${periodoFiltro}`, margem.left, 23);
-        doc.text(`Registros: ${dadosExportar.length} | Emitido em: ${dataEmissao}`, margem.left, 29);
-        const registrosPagina = registrosPorPagina[pagina];
-        if (registrosPagina) {
-          const contextoPagina = registrosPagina.primeiro === registrosPagina.ultimo
-            ? `Conteúdo desta página: Registro ${String(registrosPagina.primeiro).padStart(2, '0')}`
-            : `Conteúdo desta página: Registros ${String(registrosPagina.primeiro).padStart(2, '0')} a ${String(registrosPagina.ultimo).padStart(2, '0')}`;
-          doc.setFontSize(7);
-          doc.text(contextoPagina, margem.left, 34);
-        }
-
-        const alturaPagina = doc.internal.pageSize.getHeight();
-        doc.setDrawColor(218, 210, 212);
-        doc.setLineWidth(0.2);
-        doc.line(margem.left, alturaPagina - 13, doc.internal.pageSize.getWidth() - margem.right, alturaPagina - 13);
-        doc.setFontSize(7);
-        doc.setTextColor(100, 100, 100);
-        doc.text('Hemobrás - Inspeção Diária', margem.left, alturaPagina - 7);
-        doc.text(`Página ${pagina} de ${totalPages}`, doc.internal.pageSize.getWidth() - margem.right, alturaPagina - 7, { align: 'right' });
-      }
-
-      doc.save(`Relatorio_Filtrado_Hemobras_${new Date().toISOString().split('T')[0]}.pdf`);
-    }
-  </script>
-</body>
-</html>
+          containerQuant.style.display = "blo
