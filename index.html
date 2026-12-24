@@ -478,6 +478,10 @@
       font-size: 0.82rem; 
     }
 
+    .historico-item small.historico-edicao {
+      color: #1d4ed8;
+    }
+
     .maint-link-card {
       background-color: #ffffff;
       border: 2px solid #3182ce;
@@ -1630,6 +1634,47 @@
       return `${numero > 0 ? numero : Object.keys(modulosConfig).indexOf(modKey) + 1}. ${cfg.titulo}`;
     }
 
+    function consolidarRegistrosPorId(registros) {
+      const porId = new Map();
+      const semId = [];
+
+      registros.forEach(registro => {
+        if (!registro || typeof registro !== "object" || registro.id === undefined || registro.id === null) {
+          semId.push(registro);
+          return;
+        }
+
+        const chave = String(registro.id);
+        const existente = porId.get(chave);
+        if (!existente) {
+          porId.set(chave, registro);
+          return;
+        }
+
+        const edicoes = new Map();
+        [...(Array.isArray(existente.historicoEdicoes) ? existente.historicoEdicoes : []),
+          ...(Array.isArray(registro.historicoEdicoes) ? registro.historicoEdicoes : [])]
+          .forEach((edicao, indice) => {
+            const idEdicao = String(edicao.id || `${edicao.editadoEm || ""}-${indice}`);
+            if (!edicoes.has(idEdicao)) edicoes.set(idEdicao, edicao);
+          });
+
+        const dataExistente = existente.editadoEm ? new Date(existente.editadoEm).getTime() : 0;
+        const dataRecebida = registro.editadoEm ? new Date(registro.editadoEm).getTime() : 0;
+        const registroAtual = dataRecebida > dataExistente ? registro
+          : dataExistente > dataRecebida ? existente
+            : registro;
+        porId.set(chave, {
+          ...registroAtual,
+          id: registro.id,
+          historicoEdicoes: Array.from(edicoes.values()),
+          sincronizado: existente.sincronizado === true && registro.sincronizado === true
+        });
+      });
+
+      return [...porId.values(), ...semId];
+    }
+
     document.addEventListener("DOMContentLoaded", async () => {
       renderizarOpcoesModulos();
 
@@ -1808,7 +1853,9 @@
           empresa: registro.empresa,
           item: registro.moduloNome || registro.item,
           resumo: registro.resumo,
-          obs: registro.obs
+          obs: registro.obs,
+          editadoEm: registro.editadoEm || "",
+          historicoEdicoes: registro.historicoEdicoes || []
         };
 
         await fetch(LINK_APPS_SCRIPT_PLANILHA, {
@@ -1860,6 +1907,8 @@
         item: String(reg.item || ""),
         resumo: String(reg.resumo || ""),
         obs: String(reg.obs || "-"),
+        editadoEm: String(reg.editadoEm || ""),
+        historicoEdicoes: Array.isArray(reg.historicoEdicoes) ? reg.historicoEdicoes : [],
         sincronizado: true
       }));
     }
@@ -1883,11 +1932,7 @@
         // 2. Busca os registros atualizados diretamente da planilha via GET
         const remotos = await buscarRegistrosDaPlanilha();
         if (Array.isArray(remotos)) {
-          const aindaPendentes = leituras.filter(r => !r.sincronizado);
-          const idsRemotos = new Set(remotos.map(r => String(r.id)));
-          const pendentesUnicos = aindaPendentes.filter(r => !idsRemotos.has(String(r.id)));
-
-          leituras = [...pendentesUnicos, ...remotos];
+          leituras = consolidarRegistrosPorId([...leituras, ...remotos]);
           salvarNoStorage();
           aplicarFiltros();
         }
@@ -2667,6 +2712,66 @@
     /* ==========================================================================
        GRAVAÇÃO E SINCRONIZAÇÃO AUTOMÁTICA COM GOOGLE SHEETS
        ========================================================================== */
+    function obterValoresResumoInspecao(resumo) {
+      const valores = new Map();
+      let equipamento = "";
+      String(resumo || "").split(/\r?\n/).forEach(linha => {
+        const texto = linha.trim();
+        const equipamentoMatch = texto.match(/^(?:📌\s*)?EQUIPAMENTO\s*\/\s*SUB-SISTEMA:\s*(.*)$/i);
+        if (equipamentoMatch) {
+          equipamento = equipamentoMatch[1];
+          return;
+        }
+        if (!texto || /^-{4,}$/.test(texto)) return;
+        const separador = texto.indexOf(": ");
+        const campo = separador > 0 ? texto.slice(0, separador) : texto;
+        const valor = separador > 0 ? texto.slice(separador + 2) : texto;
+        valores.set(`${equipamento}|${campo}`, { campo, equipamento, valor });
+      });
+      return valores;
+    }
+
+    function obterAlteracoesRegistro(anterior, atual) {
+      const valoresAnteriores = obterValoresResumoInspecao(anterior.resumo);
+      const valoresAtuais = obterValoresResumoInspecao(atual.resumo);
+      const chaves = new Set([...valoresAnteriores.keys(), ...valoresAtuais.keys()]);
+      const alteracoes = [];
+      chaves.forEach(chave => {
+        const valorAnterior = valoresAnteriores.get(chave);
+        const valorAtual = valoresAtuais.get(chave);
+        const antes = valorAnterior ? valorAnterior.valor : "Não informado";
+        const depois = valorAtual ? valorAtual.valor : "Não informado";
+        if (antes === depois) return;
+        const item = valorAtual || valorAnterior;
+        alteracoes.push({
+          campo: item.equipamento ? `${item.equipamento} — ${item.campo}` : item.campo,
+          antes,
+          depois
+        });
+      });
+
+      [
+        ["Observações gerais", anterior.obs, atual.obs],
+        ["Data e hora", anterior.data, atual.data],
+        ["Operador", anterior.operador, atual.operador],
+        ["Empresa", anterior.empresa, atual.empresa],
+        ["Módulo", anterior.moduloKey, atual.moduloKey]
+      ].forEach(([campo, valorAnterior, valorAtual]) => {
+        const antes = String(valorAnterior || "Não informado");
+        const depois = String(valorAtual || "Não informado");
+        if (antes !== depois) alteracoes.push({ campo, antes, depois });
+      });
+
+      return alteracoes.length
+        ? alteracoes
+        : [{ campo: "Registro", antes: "Sem alterações detectadas", depois: "Registro atualizado" }];
+    }
+
+    function formatarAlteracaoRegistro(alteracao) {
+      if (typeof alteracao === "string") return alteracao;
+      return `${alteracao.campo}: ${alteracao.antes} -> ${alteracao.depois}`;
+    }
+
     async function salvarLeituraModuloCompleto() {
       const operador = document.getElementById('operador').value;
       const empresa = document.getElementById('empresa').value;
@@ -2729,27 +2834,51 @@
 
       const obsGeral = document.getElementById('observacoes-leitura').value || "-";
       const resumoValores = itensDetalhados.join("\n");
-
       let regObj = null;
 
       if (editandoId !== null) {
         const index = leituras.findIndex(r => String(r.id) === String(editandoId));
-        if (index !== -1) {
-          regObj = {
-            id: editandoId,
-            data: dataFormatada,
-            operador,
-            empresa,
-            moduloKey: modKey,
-            moduloNome: nomeModuloPrincipal,
-            item: detalheItem,
-            resumo: resumoValores,
-            obs: obsGeral,
-            sincronizado: false
-          };
-          leituras[index] = regObj;
-          alert("✅ Registro do Módulo Completo atualizado com sucesso!");
+        if (index === -1) {
+          alert("⚠️ O registro em edição não foi encontrado. Atualize o histórico e tente novamente.");
+          cancelarEdicao();
+          return;
         }
+
+        const registroAnterior = leituras[index];
+        const editadoEm = new Date().toISOString();
+        const camposAlterados = obterAlteracoesRegistro(registroAnterior, {
+          resumo: resumoValores,
+          obs: obsGeral,
+          data: dataFormatada,
+          operador,
+          empresa,
+          moduloKey: modKey
+        });
+
+        const historicoEdicoes = Array.isArray(registroAnterior.historicoEdicoes)
+          ? registroAnterior.historicoEdicoes.slice()
+          : [];
+        historicoEdicoes.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          editadoEm,
+          camposAlterados
+        });
+        regObj = {
+          id: registroAnterior.id,
+          data: dataFormatada,
+          operador,
+          empresa,
+          moduloKey: modKey,
+          moduloNome: nomeModuloPrincipal,
+          item: detalheItem,
+          resumo: resumoValores,
+          obs: obsGeral,
+          editadoEm,
+          historicoEdicoes,
+          sincronizado: false
+        };
+        leituras[index] = regObj;
+        alert("✅ Registro atualizado. A edição foi adicionada ao histórico do mesmo registro.");
         cancelarEdicao();
       } else {
         regObj = {
@@ -2913,6 +3042,7 @@
 
     function salvarNoStorage() { 
       try { 
+        leituras = consolidarRegistrosPorId(leituras);
         localStorage.setItem(CHAVE_STORAGE, JSON.stringify(leituras)); 
       } catch (e) {} 
     } 
@@ -2921,7 +3051,7 @@
       const d = localStorage.getItem(CHAVE_STORAGE); 
       if (d) { 
         try { 
-          leituras = JSON.parse(d); 
+          leituras = consolidarRegistrosPorId(JSON.parse(d)); 
           aplicarFiltros(); 
         } catch (e) {} 
       } 
@@ -2942,7 +3072,6 @@
         item.className = 'historico-item';
 
         const nomeExibicao = reg.moduloNome || reg.item.split(" (Módulo")[0];
-
         const badgeSincronizacao = reg.sincronizado 
           ? '<span class="badge-nuvem badge-sincronizado">☁️ Na Planilha</span>' 
           : '<span class="badge-nuvem badge-pendente">⏳ Pendente Planilha</span>';
@@ -2957,6 +3086,22 @@
           </div>
           <small>Operador: <em>${reg.operador}</em> | Empresa: <em>${reg.empresa}</em> (${reg.data})</small>
         `;
+        if (Array.isArray(reg.historicoEdicoes) && reg.historicoEdicoes.length > 0) {
+          reg.historicoEdicoes.forEach((edicao, indice) => {
+            const detalheEdicao = document.createElement('small');
+            detalheEdicao.className = 'historico-edicao';
+            const dataEdicao = new Date(edicao.editadoEm);
+            const dataExibida = Number.isNaN(dataEdicao.getTime())
+              ? edicao.editadoEm
+              : dataEdicao.toLocaleString('pt-BR');
+            const alteracoes = Array.isArray(edicao.camposAlterados)
+              ? edicao.camposAlterados.map(formatarAlteracaoRegistro).join(' | ')
+              : "Registro atualizado";
+            detalheEdicao.textContent =
+              `✏️ Edição ${indice + 1} em ${dataExibida}: ${alteracoes}`;
+            item.appendChild(detalheEdicao);
+          });
+        }
         div.appendChild(item);
       });
     }
@@ -3015,6 +3160,21 @@
           corpo.push({ tipo: 'secao', texto: "Observações gerais" });
           corpo.push({ tipo: 'normal', texto: textoParaPDF(registro.obs) });
         }
+        if (Array.isArray(registro.historicoEdicoes) && registro.historicoEdicoes.length > 0) {
+          corpo.push({ tipo: 'edicao-titulo', texto: "Histórico de edições" });
+          registro.historicoEdicoes.forEach((edicao, indiceEdicao) => {
+            const alteracoes = Array.isArray(edicao.camposAlterados)
+              ? edicao.camposAlterados.map(formatarAlteracaoRegistro)
+              : ["Registro atualizado"];
+            corpo.push({
+              tipo: 'alteracao',
+              texto: textoParaPDF(`Edição ${indiceEdicao + 1} em ${dataParaPDF(edicao.editadoEm)}`)
+            });
+            alteracoes.forEach(alteracao => {
+              corpo.push({ tipo: 'alteracao', texto: textoParaPDF(`• ${alteracao}`) });
+            });
+          });
+        }
 
         const aplicarEstiloLinha = (linhasColuna, info) => {
           if (info.section !== 'body') return;
@@ -3027,6 +3187,13 @@
           if (tipo === 'secao') {
             info.cell.styles.fontStyle = 'bold';
             info.cell.styles.textColor = [105, 0, 28];
+          }
+          if (tipo === 'edicao-titulo') {
+            info.cell.styles.fontStyle = 'bold';
+            info.cell.styles.textColor = [29, 78, 216];
+          }
+          if (tipo === 'alteracao') {
+            info.cell.styles.textColor = [29, 78, 216];
           }
           if (tipo === 'alerta') {
             info.cell.styles.fontStyle = 'bold';
