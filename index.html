@@ -869,6 +869,7 @@
 
   <script>
     const CHAVE_STORAGE = "hemobras_unificado_master_v44";
+    const CHAVE_RASCUNHO_REGISTRO = "hemobras_registro_em_andamento_v1";
     const LINK_APPS_SCRIPT_MODULO13 = "https://script.google.com/macros/s/AKfycbyxPJaxKDPTDk6LWgPbz-2I7wHoRPzE-TAYUDolF3K6z0vQubMy7BtlUbdnmJvPai_MlQ/exec";
     
     // URL Web App do Google Apps Script conectada à Planilha "Checklist Diários"
@@ -1637,6 +1638,13 @@
         if (campo instanceof HTMLInputElement && campo.classList.contains("valor-lido")) {
           atualizarIndicacaoValorLido(campo);
         }
+        programarSalvamentoRascunho();
+      });
+
+      document.addEventListener("change", event => {
+        if (event.target.closest('#unified-form')) {
+          programarSalvamentoRascunho();
+        }
       });
 
       const now = new Date();
@@ -1645,6 +1653,7 @@
 
       // Carrega imediatamente o histórico armazenado localmente
       carregarHistoricoStorage();
+      restaurarRascunhoRegistro();
 
       // Sincroniza bidirecionalmente com a planilha ao abrir o site
       if (navigator.onLine) {
@@ -1661,7 +1670,112 @@
       window.addEventListener('offline', () => {
         atualizarBadgeConexao(false);
       });
+
+      window.addEventListener('pagehide', () => {
+        clearTimeout(temporizadorRascunho);
+        salvarRascunhoRegistro();
+      });
     });
+
+    let temporizadorRascunho = null;
+
+    function programarSalvamentoRascunho() {
+      clearTimeout(temporizadorRascunho);
+      temporizadorRascunho = setTimeout(salvarRascunhoRegistro, 250);
+    }
+
+    function obterValoresFormularioRascunho() {
+      const valores = {};
+      document.querySelectorAll('#unified-form input[id], #unified-form select[id], #unified-form textarea[id]')
+        .forEach(campo => {
+          valores[campo.id] = campo.type === 'checkbox' || campo.type === 'radio'
+            ? campo.checked
+            : campo.value;
+        });
+      return valores;
+    }
+
+    function salvarRascunhoRegistro() {
+      const modulo = document.getElementById('modulo').value;
+      const valores = obterValoresFormularioRascunho();
+      const possuiPreenchimento = Boolean(modulo || valores.operador || valores.empresa || valores['observacoes-leitura']);
+
+      if (!possuiPreenchimento) {
+        localStorage.removeItem(CHAVE_RASCUNHO_REGISTRO);
+        return;
+      }
+
+      try {
+        localStorage.setItem(CHAVE_RASCUNHO_REGISTRO, JSON.stringify({
+          valores,
+          rascunhoModulo,
+          editandoId,
+          salvoEm: new Date().toISOString()
+        }));
+      } catch (erro) {
+        console.warn("Não foi possível salvar o rascunho do registro.", erro);
+      }
+    }
+
+    function restaurarRascunhoRegistro() {
+      const texto = localStorage.getItem(CHAVE_RASCUNHO_REGISTRO);
+      if (!texto) return;
+
+      try {
+        const salvo = JSON.parse(texto);
+        if (!salvo || !salvo.valores) return;
+
+        const operador = document.getElementById('operador');
+        const empresa = document.getElementById('empresa');
+        const data = document.getElementById('data');
+        operador.value = salvo.valores.operador || "";
+        empresa.value = salvo.valores.empresa || "";
+        if (salvo.valores.data) data.value = salvo.valores.data;
+
+        rascunhoModulo = salvo.rascunhoModulo && typeof salvo.rascunhoModulo === 'object'
+          ? salvo.rascunhoModulo
+          : {};
+        editandoId = salvo.editandoId ?? null;
+
+        const selectModulo = document.getElementById('modulo');
+        selectModulo.value = salvo.valores.modulo || "";
+        if (selectModulo.value) {
+          alternarModulo(true);
+          const selectSubitem = document.getElementById('subitem-select');
+          if (selectSubitem && salvo.valores['subitem-select']) {
+            selectSubitem.value = salvo.valores['subitem-select'];
+            carregarSubitemSetpoints();
+          }
+        }
+
+        Object.entries(salvo.valores).forEach(([id, valor]) => {
+          const campo = document.getElementById(id);
+          if (!campo || ['operador', 'empresa', 'data', 'modulo'].includes(id)) return;
+          if (campo.type === 'checkbox' || campo.type === 'radio') {
+            campo.checked = Boolean(valor);
+          } else if (id !== 'subitem-select') {
+            campo.value = valor;
+          }
+        });
+
+        document.querySelectorAll("#tbody-parametros .valor-lido").forEach(atualizarIndicacaoValorLido);
+        atualizarBarraProgressoModulo();
+        if (editandoId !== null) {
+          const registro = leituras.find(item => String(item.id) === String(editandoId));
+          if (registro) {
+            document.getElementById('info-registro-edicao').textContent =
+              `${registro.moduloNome || registro.item} (${registro.operador} - ${registro.data})`;
+            document.getElementById('banner-edicao').style.display = 'flex';
+            const btnSalvar = document.getElementById('btn-salvar-main');
+            btnSalvar.textContent = "💾 Salvar Alterações no Registro do Módulo";
+            btnSalvar.classList.add('modo-edicao');
+          }
+        }
+      } catch (erro) {
+        console.warn("Não foi possível restaurar o rascunho do registro.", erro);
+        localStorage.removeItem(CHAVE_RASCUNHO_REGISTRO);
+      }
+    }
 
     function atualizarBadgeConexao(online) {
       const ico = document.getElementById('icone-conexao');
@@ -1811,11 +1925,11 @@
       return lista;
     }
 
-    function alternarModulo() {
+    function alternarModulo(manterRascunho = false) {
       const modKey = document.getElementById('modulo').value;
       const secao = document.getElementById('secao-dinamica');
       
-      rascunhoModulo = {};
+      if (!manterRascunho) rascunhoModulo = {};
 
       if (!modKey || !modulosConfig[modKey]) { 
         secao.style.display = 'none'; 
@@ -2173,6 +2287,7 @@
         rascunhoModulo[subKey] = capturado;
         atualizarSelectEquipamentos(modKey);
         atualizarBarraProgressoModulo();
+        salvarRascunhoRegistro();
 
         const listaEquips = obterListaEquipamentosModulo(modKey);
         const pendente = listaEquips.find(eq => !rascunhoModulo[eq]);
@@ -2668,6 +2783,7 @@
       }
       
       rascunhoModulo = {};
+      localStorage.removeItem(CHAVE_RASCUNHO_REGISTRO);
       atualizarSelectEquipamentos(modKey);
       atualizarBarraProgressoModulo();
       
@@ -2845,64 +2961,163 @@
       });
     }
 
+    function textoParaPDF(valor) {
+      return String(valor ?? "")
+        .replace(/≤/g, "<=").replace(/≥/g, ">=")
+        .replace(/Δ/g, "Delta ").replace(/₀/g, "0").replace(/₁/g, "1")
+        .replace(/₂/g, "2").replace(/₃/g, "3").replace(/₄/g, "4")
+        .replace(/₅/g, "5").replace(/₆/g, "6").replace(/₇/g, "7")
+        .replace(/₈/g, "8").replace(/₉/g, "9")
+        .replace(/📌/g, "");
+    }
+
+    function dataParaPDF(valor) {
+      const texto = String(valor || "");
+      const data = new Date(/^\d{4}-\d{2}-\d{2} /.test(texto) ? texto.replace(" ", "T") : texto);
+      return texto && !Number.isNaN(data.getTime()) ? data.toLocaleString('pt-BR') : texto || "Não informado";
+    }
+
     function exportarPDF() {
-      const dadosExportar = leiturasExibidas.length > 0 ? leiturasExibidas : leituras;
+      const dadosExportar = leiturasExibidas;
       if (dadosExportar.length === 0) { alert("Nenhum registro encontrado para exportar o relatório."); return; }
       if (!window.jspdf || !window.jspdf.jsPDF) { alert("Biblioteca do PDF não carregou."); return; }
       
       const { jsPDF } = window.jspdf;
       const doc = new jsPDF({ orientation: 'landscape' });
+      if (typeof doc.autoTable !== 'function') { alert("Biblioteca de tabelas do PDF não carregou."); return; }
 
       const checklistFiltro = document.getElementById('summary-checklist-text').textContent;
       const periodoFiltro = document.getElementById('summary-periodo-text').textContent;
+      const emitido = new Date().toLocaleString('pt-BR');
+      const margem = { top: 18, right: 10, bottom: 13, left: 10 };
 
-      doc.setFontSize(14); 
-      doc.setTextColor(128, 0, 32);
-      doc.text("HEMOBRÁS - RELATÓRIO DINÂMICO DE INSPEÇÃO OPERACIONAL", 14, 15);
-      
-      doc.setFontSize(9); 
-      doc.setTextColor(50);
-      doc.text(`Filtro Checklist: ${checklistFiltro}`, 14, 21);
-      doc.text(`Filtro Período: ${periodoFiltro} | Registros: ${dadosExportar.length}`, 14, 26);
-      doc.text(`Data de Emissão: ${new Date().toLocaleString('pt-BR')}`, 14, 31);
+      dadosExportar.forEach((registro, indice) => {
+        if (indice > 0) doc.addPage();
 
-      const cols = ["Data e Hora", "Operador", "Empresa", "Módulo / Item / Equipamento", "Detalhamento das Leituras & Observações por Item"];
-      const rows = dadosExportar.map(i => [
-        i.data, 
-        i.operador, 
-        i.empresa, 
-        i.moduloNome || i.item, 
-        (i.resumo || "").replace(/<br\s*\/?>/gi, "\n").replace(/ \| /g, "\n")
-      ]);
-
-      doc.autoTable({ 
-        startY: 35, 
-        head: [cols], 
-        body: rows, 
-        headStyles: { fillColor: [128, 0, 32], textColor: [255, 255, 255], fontStyle: 'bold' },
-        styles: { fontSize: 8, cellPadding: 3, overflow: 'linebreak' },
-        columnStyles: {
-          0: { cellWidth: 32 },
-          1: { cellWidth: 30 },
-          2: { cellWidth: 30 },
-          3: { cellWidth: 55 },
-          4: { cellWidth: 'auto' }
-        },
-        willDrawCell: (data) => {
-          if (data.section !== 'body' || data.column.index !== 4) return;
-          if (!data.cell.text.some(l => l.includes(MARCA_FORA_LIMITE.trim()))) return;
-          const passo = doc.getLineHeight() / doc.internal.scaleFactor;
-          data.cell.text.forEach((linha, n) => {
-            const fora = linha.includes(MARCA_FORA_LIMITE.trim());
-            doc.setFont(undefined, fora ? 'bold' : 'normal');
-            doc.setTextColor(...(fora ? [197, 48, 48] : [50, 50, 50]));
-            doc.text(linha, data.cell.x + 3, data.cell.y + 3 + n * passo, { baseline: 'top' });
+        const modulo = textoParaPDF(registro.moduloNome || registro.item || "Módulo não informado");
+        const data = textoParaPDF(dataParaPDF(registro.data));
+        const linhas = String(registro.resumo || "")
+          .replace(/<br\s*\/?>/gi, "\n").replace(/ \| /g, "\n")
+          .split(/\r?\n/)
+          .map(linha => linha.trim())
+          .filter(linha => linha && !/^-{4,}$/.test(linha));
+        const corpo = [];
+        if (linhas.length === 0) corpo.push({ tipo: 'normal', texto: "Sem detalhamento registrado." });
+        linhas.forEach(linha => {
+          const equipamento = linha.match(/^(?:📌\s*)?EQUIPAMENTO\s*\/\s*SUB-SISTEMA:\s*(.*)$/i);
+          const secao = /^•\s*(ATIVIDADES DE INSPEÇÃO|PARÂMETROS|CHECKLIST OPERACIONAL|BLOWDOWN)/i.test(linha);
+          corpo.push({
+            tipo: equipamento ? 'equipamento' : secao ? 'secao' : linha.includes(MARCA_FORA_LIMITE.trim()) ? 'alerta' : 'normal',
+            texto: textoParaPDF(equipamento ? `Equipamento / sub-sistema: ${equipamento[1]}` : linha)
           });
-          doc.setFont(undefined, 'normal');
-          data.cell.text = [];
+        });
+        if (registro.obs && registro.obs !== "-") {
+          corpo.push({ tipo: 'secao', texto: "Observações gerais" });
+          corpo.push({ tipo: 'normal', texto: textoParaPDF(registro.obs) });
         }
+
+        const aplicarEstiloLinha = (linhasColuna, info) => {
+          if (info.section !== 'body') return;
+          const tipo = linhasColuna[info.row.index].tipo;
+          if (tipo === 'identificacao') info.cell.styles.fillColor = [246, 242, 243];
+          if (tipo === 'equipamento') {
+            info.cell.styles.fillColor = [235, 230, 232];
+            info.cell.styles.fontStyle = 'bold';
+          }
+          if (tipo === 'secao') {
+            info.cell.styles.fontStyle = 'bold';
+            info.cell.styles.textColor = [105, 0, 28];
+          }
+          if (tipo === 'alerta') {
+            info.cell.styles.fontStyle = 'bold';
+            info.cell.styles.textColor = [180, 35, 35];
+          }
+        };
+
+        const totalCaracteres = corpo.reduce((soma, item) => soma + item.texto.length, 0);
+        let acumulado = corpo[0].texto.length;
+        let indiceDivisao = 1;
+        for (; indiceDivisao < corpo.length; indiceDivisao++) {
+          if (acumulado >= totalCaracteres / 2 && corpo[indiceDivisao].tipo === 'equipamento') break;
+          acumulado += corpo[indiceDivisao].texto.length;
+        }
+        if (indiceDivisao >= corpo.length - 1) {
+          indiceDivisao = Math.ceil(corpo.length / 2);
+        }
+        const colunas = [corpo.slice(0, indiceDivisao), corpo.slice(indiceDivisao)];
+
+        const renderizarRegistro = (documento, tamanhoFonte) => {
+          documento.autoTable({
+            startY: 27,
+            margin: margem,
+            head: [[`REGISTRO ${indice + 1}  |  ${modulo}  |  ${data}`]],
+            body: [[`Operador: ${textoParaPDF(registro.operador || "Não informado")}  |  Empresa: ${textoParaPDF(registro.empresa || "Não informada")}`]],
+            theme: 'plain',
+            headStyles: {
+              fillColor: [128, 0, 32], textColor: [255, 255, 255],
+              fontStyle: 'bold', fontSize: tamanhoFonte + 1, cellPadding: 1.2
+            },
+            styles: {
+              fontSize: tamanhoFonte, cellPadding: 0.6,
+              textColor: [45, 45, 45], fillColor: [246, 242, 243], overflow: 'linebreak'
+            }
+          });
+
+          const inicioColunas = documento.lastAutoTable.finalY + 1.2;
+          const larguraUtil = documento.internal.pageSize.getWidth() - margem.left - margem.right;
+          const larguraColuna = (larguraUtil - 3) / 2;
+          colunas.forEach((linhasColuna, coluna) => {
+            const esquerdaColuna = margem.left + coluna * (larguraColuna + 3);
+            documento.autoTable({
+              startY: inicioColunas,
+              margin: {
+                ...margem,
+                left: esquerdaColuna,
+                right: Math.max(0, documento.internal.pageSize.getWidth() - esquerdaColuna - larguraColuna)
+              },
+              tableWidth: larguraColuna,
+              body: linhasColuna.map(item => [item.texto]),
+              theme: 'plain',
+              showHead: false,
+              pageBreak: 'avoid',
+              rowPageBreak: 'avoid',
+              styles: {
+                fontSize: tamanhoFonte,
+                cellPadding: 0.45,
+                textColor: [45, 45, 45],
+                overflow: 'linebreak',
+                valign: 'top'
+              },
+              didParseCell: info => aplicarEstiloLinha(linhasColuna, info)
+            });
+          });
+        };
+
+        let tamanhoFonte = 9.5;
+        for (; tamanhoFonte >= 4.5; tamanhoFonte -= 0.5) {
+          const teste = new jsPDF({ orientation: 'landscape' });
+          renderizarRegistro(teste, tamanhoFonte);
+          if (teste.internal.getNumberOfPages() === 1) break;
+        }
+        renderizarRegistro(doc, tamanhoFonte);
       });
 
+      const paginas = doc.internal.getNumberOfPages();
+      for (let pagina = 1; pagina <= paginas; pagina++) {
+        doc.setPage(pagina);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(128, 0, 32);
+        doc.text("HEMOBRÁS | RELATÓRIO DE INSPEÇÃO OPERACIONAL", 14, 12);
+        doc.setDrawColor(128, 0, 32);
+        doc.line(14, 15, doc.internal.pageSize.getWidth() - 14, 15);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100);
+        doc.text(`Filtros: ${checklistFiltro} | ${periodoFiltro}`, 14, 19);
+        doc.text(`Emitido em ${emitido}`, 14, 23);
+        doc.text(`Registro ${pagina} de ${paginas}`, doc.internal.pageSize.getWidth() - 14, doc.internal.pageSize.getHeight() - 7, { align: 'right' });
+      }
       doc.save(`Relatorio_Filtrado_Hemobras_${new Date().toISOString().split('T')[0]}.pdf`);
     }
   </script>
