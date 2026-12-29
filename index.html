@@ -3062,6 +3062,25 @@
       } 
     }
 
+    function obterTimestampRegistro(registro) {
+      const texto = String(registro.data || "").trim();
+      const dataBrasileira = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+
+      if (dataBrasileira) {
+        const [, dia, mes, ano, hora = "0", minuto = "0", segundo = "0"] = dataBrasileira;
+        const data = new Date(Number(ano), Number(mes) - 1, Number(dia), Number(hora), Number(minuto), Number(segundo));
+        if (data.getFullYear() === Number(ano) && data.getMonth() === Number(mes) - 1 && data.getDate() === Number(dia)) {
+          return data.getTime();
+        }
+      } else if (texto) {
+        const timestamp = new Date(texto.replace(" ", "T")).getTime();
+        if (!Number.isNaN(timestamp)) return timestamp;
+      }
+
+      const idTimestamp = Number(registro.id);
+      return Number.isFinite(idTimestamp) ? idTimestamp : 0;
+    }
+
     function renderizarHistorico(lista = leituras) {
       const div = document.getElementById('historico'); 
       div.innerHTML = "";
@@ -3071,11 +3090,7 @@
       }
 
       const ultimos5 = [...lista]
-        .sort((a, b) => {
-          const dataA = new Date(String(a.data || "").replace(" ", "T")).getTime();
-          const dataB = new Date(String(b.data || "").replace(" ", "T")).getTime();
-          return (Number.isNaN(dataB) ? 0 : dataB) - (Number.isNaN(dataA) ? 0 : dataA);
-        })
+        .sort((a, b) => obterTimestampRegistro(b) - obterTimestampRegistro(a))
         .slice(0, 5);
 
       ultimos5.forEach(reg => {
