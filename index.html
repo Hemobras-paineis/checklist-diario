@@ -1925,6 +1925,7 @@
       try {
         // 1. Envia eventuais registros locais ainda pendentes
         const pendentes = leituras.filter(r => !r.sincronizado);
+        const idsPendentes = new Set(pendentes.map(reg => String(reg.id)));
         for (const reg of pendentes) {
           await enviarRegistroParaGoogleSheets(reg);
         }
@@ -1932,7 +1933,11 @@
         // 2. Busca os registros atualizados diretamente da planilha via GET
         const remotos = await buscarRegistrosDaPlanilha();
         if (Array.isArray(remotos)) {
-          leituras = consolidarRegistrosPorId([...leituras, ...remotos]);
+          const idsRemotos = new Set(remotos.map(reg => String(reg.id)));
+          const pendentesNaoConfirmados = leituras
+            .filter(reg => idsPendentes.has(String(reg.id)) && !idsRemotos.has(String(reg.id)))
+            .map(reg => ({ ...reg, sincronizado: false }));
+          leituras = consolidarRegistrosPorId([...remotos, ...pendentesNaoConfirmados]);
           salvarNoStorage();
           aplicarFiltros();
         }
@@ -3065,7 +3070,13 @@
         return; 
       }
 
-      const ultimos5 = lista.slice(0, 5);
+      const ultimos5 = [...lista]
+        .sort((a, b) => {
+          const dataA = new Date(String(a.data || "").replace(" ", "T")).getTime();
+          const dataB = new Date(String(b.data || "").replace(" ", "T")).getTime();
+          return (Number.isNaN(dataB) ? 0 : dataB) - (Number.isNaN(dataA) ? 0 : dataA);
+        })
+        .slice(0, 5);
 
       ultimos5.forEach(reg => {
         const item = document.createElement('div');
